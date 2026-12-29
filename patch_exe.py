@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Static x86 ASM patcher for YAMI.EXE (GBK + font + chs.pak priority override)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pefile
+from keystone import KS_ARCH_X86, KS_MODE_32, Ks
+
+IMAGE_BASE = 0x400000
+
+# Code cave inside .text trailing zero padding (0x45962E..0x45A000)
+CAVE_VA = 0x459640
+
+# Virgin zero-initialized BSS between .data end (0x50FB04) and .rsrc (0x510000)
+CHS_STATE_VA = 0x50FC00  # int: 0=uninit, 1=loaded, -1=absent
+CHS_PAK_VA = 0x50FC10    # CGsPackFile (0x230 bytes -> ends 0x50FE40)
+
+# Original engine functions
+FN_PAK_OPEN = 0x427C30   # int __thiscall Open(const char *pakName, const char *dir)
+FN_PAK_FIND = 0x427E20   # BOOL __thiscall FindEntry(const char *name)
+
+# Hook sites
+HOOK_OPEN_ENTRY = 0x427FC9  # inside sub_427FC0 (SCR / BGM / SE / VOICE), 10 bytes
+HOOK_GRP_LOAD = 0x42B312    # inside sub_42B2D0 (GRP images), 23 bytes
+
+# 9 DBCS lead-byte checks (file offsets matching Yami_chs.exe)
+DBCS_OFFSETS = [
+    (0x00D85A, 0x00D860, 0x00D866, 0x00D86C),
+    (0x0107CC, 0x0107D2, 0x0107D8, 0x0107DE),
+    (0x0136E6, 0x0136EC, 0x0136F2, 0x0136F8),
+    (0x013883, 0x01388B, 0x013891, 0x013897),
+    (0x0139E7, 0x0139ED, 0x0139F3, 0x0139F9),
+    (0x013A86, 0x013A8C, 0x013A92, 0x013A98),
+    (0x0152E9, 0x0152F5, 0x0152FB, 0x015301),
+    (0x0265DF, 0x0265E5, 0x0265EB, 0x0265F1),
+    (0x02670F, 0x026715, 0x02671B, 0x026721),
+]
+CHARSET_OFFSET = 0x02C1CD   # 0x80 SHIFTJIS -> 0x86 GB2312
+FONT_OFFSET = 0x05FD2C      # 'ＭＳ ゴシック' (13 bytes)
+FONT_FIELD_LEN = 13
+
+
+def asm(code: str, va: int) -> bytes:
+    ks = Ks(KS_ARCH_X86, KS_MODE_32)
+    enc, _ = ks.asm(code, va)
+    return bytes(enc)
+
+
+def patch_bytes(buf: bytearray, va: int, pe: pefile.PE, data: bytes) -> None:
+    off = pe.get_offset_from_rva(va - IMAGE_BASE)
+    buf[off:off + len(data)] = data
+
+
+def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict[str, int]:
+    """Assemble chs.pak priority resolver + two trampolines into .text code cave."""
+    cur = CAVE_VA
+
+    # 1. String literal
+    str_va = cur
+    str_bytes = pak_name.encode("ascii") + b"\x00"
+    patch_bytes(buf, str_va, pe, str_bytes)
+    cur += (len(str_bytes) + 3) & ~3
+
+    # 2. CGsPackFile* __stdcall resolve_pak(CGsPackFile *orig, const char *name)
+    resolve_va = cur
+    resolve_asm = f"""
+        push ebx
+        push esi
+        mov  ebx, dword ptr [esp + 0x0C]
+        mov  esi, dword ptr [esp + 0x10]
+
+        mov  eax, dword ptr [{CHS_STATE_VA:#x}]
+        test eax, eax
+        jnz  state_ready
+
+        mov  dword ptr [{CHS_STATE_VA:#x}], -1
+        push 0
+        push {str_va:#x}
+        mov  ecx, {CHS_PAK_VA:#x}
+        mov  eax, {FN_PAK_OPEN:#x}
+        call eax
+        test eax, eax
+        jz   try_orig
+        mov  dword ptr [{CHS_STATE_VA:#x}], 1
+
+    state_ready:
+        cmp  dword ptr [{CHS_STATE_VA:#x}], 1
+        jne  try_orig
+        push esi
+        mov  ecx, {CHS_PAK_VA:#x}
+        mov  eax, {FN_PAK_FIND:#x}
+        call eax
+        test eax, eax
+        jz   try_orig
+        mov  eax, {CHS_PAK_VA:#x}
+        pop  esi
+        pop  ebx
+        ret  8
+
+    try_orig:
+        push esi
+        mov  ecx, ebx
+        mov  eax, {FN_PAK_FIND:#x}
+        call eax
+        test eax, eax
+        jz   not_found
+        mov  eax, ebx
+        pop  esi
+        pop  ebx
+        ret  8
+
+    not_found:
+        xor  eax, eax
+        pop  esi
+        pop  ebx
+        ret  8
+    """
+    resolve_bin = asm(resolve_asm, resolve_va)
+    patch_bytes(buf, resolve_va, pe, resolve_bin)
+    cur += (len(resolve_bin) + 3) & ~3
+
+    # 3. Trampoline for sub_427FC0 (SCR / BGM / SE / VOICE)
+    hook_open_va = cur
+    hook_open_asm = f"""
+        push edi
+        push esi
+        call {resolve_va:#x}
+        test eax, eax
+        jz   0x427FD3
+        mov  esi, eax
+        jmp  0x427FD9
+    """
+    hook_open_bin = asm(hook_open_asm, hook_open_va)
+    patch_bytes(buf, hook_open_va, pe, hook_open_bin)
+    cur += (len(hook_open_bin) + 3) & ~3
+
+    # 4. Trampoline for sub_42B2D0 (GRP images)
+    hook_grp_va = cur
+    hook_grp_asm = f"""
+        mov  esi, dword ptr [esp + 0xDC84]
+        push eax
+        push esi
+        call {resolve_va:#x}
+        test eax, eax
+        jz   0x42B61A
+        mov  esi, eax
+        mov  dword ptr [esp + 0xDC84], eax
+        jmp  0x42B329
+    """
+    hook_grp_bin = asm(hook_grp_asm, hook_grp_va)
+    patch_bytes(buf, hook_grp_va, pe, hook_grp_bin)
+    cur += (len(hook_grp_bin) + 3) & ~3
+
+    return {
+        "str_va": str_va,
+        "resolve_va": resolve_va,
+        "hook_open_va": hook_open_va,
+        "hook_grp_va": hook_grp_va,
+        "end_va": cur,
+    }
+
+
+def apply_patch(src: Path, dst: Path, font: str = "黑体", pak_name: str = "chs.pak") -> None:
+    raw = src.read_bytes()
+    pe = pefile.PE(data=raw)
+    buf = bytearray(raw)
+
+    # Sanity check: ensure .text cave is clean zero padding
+    cave_off = pe.get_offset_from_rva(CAVE_VA - IMAGE_BASE)
+    if any(buf[cave_off:cave_off + 0x180]):
+        raise RuntimeError("Code cave is not empty.")
+
+    # 1. DBCS lead-byte ranges -> 0x81..0xFE (full GBK)
+    for o1, o2, o3, o4 in DBCS_OFFSETS:
+        assert (buf[o1], buf[o2], buf[o3], buf[o4]) == (0x80, 0x9F, 0xE0, 0xFF), (
+            f"Unexpected DBCS bytes at {o1:#x}"
+        )
+        buf[o1], buf[o2], buf[o3], buf[o4] = 0x80, 0xFE, 0x80, 0xFE
+
+    # 2. Charset SHIFTJIS (0x80) -> GB2312 (0x86)
+    assert buf[CHARSET_OFFSET] == 0x80, f"Unexpected charset byte at {CHARSET_OFFSET:#x}"
+    buf[CHARSET_OFFSET] = 0x86
+
+    # 3. Font name
+    fb = font.encode("gbk")
+    if len(fb) >= FONT_FIELD_LEN:
+        raise ValueError(f"Font name too long ({len(fb)} >= {FONT_FIELD_LEN} bytes): {font!r}")
+    buf[FONT_OFFSET:FONT_OFFSET + FONT_FIELD_LEN] = fb.ljust(FONT_FIELD_LEN, b"\x00")
+
+    # 4. Static chs.pak priority override
+    info = build_cave(pe, buf, pak_name)
+
+    # Patch hook 1 (10 bytes at 0x427FC9)
+    jmp1 = asm(f"jmp {info['hook_open_va']:#x}", HOOK_OPEN_ENTRY)
+    assert len(jmp1) == 5
+    patch_bytes(buf, HOOK_OPEN_ENTRY, pe, jmp1 + b"\x90" * 5)
+
+    # Patch hook 2 (23 bytes at 0x42B312)
+    jmp2 = asm(f"jmp {info['hook_grp_va']:#x}", HOOK_GRP_LOAD)
+    assert len(jmp2) == 5
+    patch_bytes(buf, HOOK_GRP_LOAD, pe, jmp2 + b"\x90" * 18)
+
+    dst.write_bytes(bytes(buf))
+    size = info["end_va"] - CAVE_VA
+    print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, pak={pak_name!r}, font={font!r})")
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if len(args) < 2:
+        print("Usage: patch_exe.py <YAMI.EXE> <out.exe> [--font 黑体] [--pak chs.pak]")
+        return 1
+
+    src, dst = Path(args[0]), Path(args[1])
+    font = args[args.index("--font") + 1] if "--font" in args[2:] else "黑体"
+    pak = args[args.index("--pak") + 1] if "--pak" in args[2:] else "chs.pak"
+    apply_patch(src, dst, font=font, pak_name=pak)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

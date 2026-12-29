@@ -19,3 +19,11 @@ SCW 3.0.0.3 脚本反汇编 / 汇编（`.scw` ↔ `.asm`），无副作用自动
 python scw.py d <in.scw|dir> <out.asm|dir> [--enc cp932|gbk]
 python scw.py e <in.asm|dir> <out.scw|dir> [--enc cp932|gbk] [--no-compress]
 ```
+
+## patch_exe.py (Python 3 + keystone + pefile)
+
+对原版 `YAMI.EXE` 进行静态 x86 ASM 补丁（GBK 字符判定、字符集、字体名、`chs.pak` 全资源优先覆盖）。
+
+```bash
+python patch_exe.py <YAMI.EXE> <out.exe> [--font 黑体] [--pak chs.pak]
+```
