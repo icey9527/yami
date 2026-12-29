@@ -48,7 +48,10 @@ static class PakArchive
                 ? ImageCodec.GrpToPng(data)
                 : data;
 
-            string outPath = Path.Combine(outDir, name + ext);
+            string outRoot = Path.GetFullPath(outDir) + Path.DirectorySeparatorChar;
+            string outPath = Path.GetFullPath(Path.Combine(outDir, name + ext));
+            if (!outPath.StartsWith(outRoot, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Unsafe entry path: {name}");
             string? dir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllBytes(outPath, output);
@@ -64,6 +67,7 @@ static class PakArchive
             .ToList();
 
         var idx = new byte[files.Count * EntrySize];
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var dataMs = new MemoryStream();
 
         for (int i = 0; i < files.Count; i++)
@@ -71,6 +75,8 @@ static class PakArchive
             string rel = Path.GetRelativePath(inDir, files[i]).Replace('\\', '/');
             string ext = Path.GetExtension(rel);
             string entryName = KnownExts.Contains(ext) ? rel[..^ext.Length] : rel;
+            if (!seenNames.Add(entryName))
+                throw new InvalidDataException($"Duplicate entry name: {entryName}");
 
             byte[] raw = File.ReadAllBytes(files[i]);
             byte[] payload = (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) && IsPngHeader(raw))

@@ -278,7 +278,7 @@ static class ImageCodec
                     rgba[o] = plte![pi * 3];
                     rgba[o + 1] = plte[pi * 3 + 1];
                     rgba[o + 2] = plte[pi * 3 + 2];
-                    rgba[o + 3] = (trns != null && pi < trns.Length) ? trns[pi] : (byte)255;
+                    rgba[o + 3] = (trns != null && pi < trns.Length) ? trns[pi] : (byte)0;
                     break;
             }
         }

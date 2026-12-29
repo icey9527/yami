@@ -404,6 +404,8 @@ def pack_arg(s: str, add_str) -> bytes:
     s = s.strip()
     if s == "_":
         return struct.pack("<I", 0xFFFFFFFF)
+    if s == "0n":
+        return struct.pack("<I", 0)
     nodes = parse_expr(s, add_str)
     return struct.pack("<I", len(nodes)) + b"".join(nodes)
 
@@ -717,7 +719,8 @@ def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) 
     for lbl, target_i in label_pos:
         so = len(s2_buf)
         s2_buf.extend(lbl.encode(enc, errors="replace") + b"\x00")
-        t3_buf.extend(struct.pack("<4I", so, inst_offs[target_i], 0, 0))
+        off = inst_offs[target_i] if target_i < len(inst_offs) else len(opc_buf)
+        t3_buf.extend(struct.pack("<4I", so, off, 0, 0))
 
     raw = bytes(t1_buf) + bytes(t2_buf) + bytes(t3_buf) + bytes(opc_buf) + bytes(s1_buf) + bytes(s2_buf)
     comp = xor_bytes(lzss_compress(raw) if compress else lzss_compress_raw(raw))

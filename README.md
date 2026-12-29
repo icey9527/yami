@@ -1,15 +1,17 @@
 # yami
 
-《ヤミと帽子と本の旅人》工具集（旧版脚本已归档至 `archive` 分支）。
+《ヤミと帽子と本の旅人》工具集（旧版脚本及《コゲとリリスのナハトムジーク》Lilith 变体脚本已归档至 `archive` 分支；引擎 VM 逆向参考见 `opcode` 分支）。
 
 ## GswPak (C# / .NET 9)
 
-解包与封包 `GswSys PACK 2.0`，自动识别类型（`.scw` / `.png` / `.ogg` / `.wav` / `.bmp` / `.bin`）。
+解包与封包 `GswSys PACK 2.0`，自动识别类型（`.scw` / `.png` / `.grp` / `.ogg` / `.wav` / `.bmp` / `.bin`）。
 
 ```bash
 dotnet run --project GswPak -c Release -- u <in.pak> <out_dir> [--raw]
 dotnet run --project GswPak -c Release -- p <in_dir> <out.pak> [--no-compress]
 ```
+
+> PNG 转换会统一输出 32bpp GRP；如需无损保留 8/24bpp 与 GRP 头保留字段，请加 `--raw` 解包。
 
 ## scw.py (Python 3)
 

@@ -13,6 +13,11 @@ IMAGE_BASE = 0x400000
 
 # Code cave inside .text trailing zero padding (0x45962E..0x45A000)
 CAVE_VA = 0x459640
+CAVE_END_VA = 0x45A000
+
+# Original hook bytes for safety verification
+ORIG_HOOK_OPEN = bytes.fromhex("57e851feffff85c07506")
+ORIG_HOOK_GRP = bytes.fromhex("8bb42484dc0000508bcee8ffcaffff85c00f84f1020000")
 
 # Virgin zero-initialized BSS between .data end (0x50FB04) and .rsrc (0x510000)
 CHS_STATE_VA = 0x50FC00  # int: 0=uninit, 1=loaded, -1=absent
@@ -154,6 +159,9 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
     patch_bytes(buf, hook_grp_va, pe, hook_grp_bin)
     cur += (len(hook_grp_bin) + 3) & ~3
 
+    if cur > CAVE_END_VA:
+        raise RuntimeError(f"Code cave overflow: {cur:#x} > {CAVE_END_VA:#x}")
+
     return {
         "str_va": str_va,
         "resolve_va": resolve_va,
@@ -166,12 +174,20 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
 def apply_patch(src: Path, dst: Path, font: str = "黑体", pak_name: str = "chs.pak") -> None:
     raw = src.read_bytes()
     pe = pefile.PE(data=raw)
+    if pe.OPTIONAL_HEADER.ImageBase != IMAGE_BASE:
+        raise RuntimeError(f"Unexpected ImageBase: {pe.OPTIONAL_HEADER.ImageBase:#x}")
     buf = bytearray(raw)
 
-    # Sanity check: ensure .text cave is clean zero padding
+    # Sanity check: ensure .text cave is clean zero padding & hook sites match
     cave_off = pe.get_offset_from_rva(CAVE_VA - IMAGE_BASE)
-    if any(buf[cave_off:cave_off + 0x180]):
+    if any(buf[cave_off:CAVE_END_VA - IMAGE_BASE]):
         raise RuntimeError("Code cave is not empty.")
+    h1_off = pe.get_offset_from_rva(HOOK_OPEN_ENTRY - IMAGE_BASE)
+    if bytes(buf[h1_off:h1_off + len(ORIG_HOOK_OPEN)]) != ORIG_HOOK_OPEN:
+        raise RuntimeError("Unexpected bytes at HOOK_OPEN_ENTRY.")
+    h2_off = pe.get_offset_from_rva(HOOK_GRP_LOAD - IMAGE_BASE)
+    if bytes(buf[h2_off:h2_off + len(ORIG_HOOK_GRP)]) != ORIG_HOOK_GRP:
+        raise RuntimeError("Unexpected bytes at HOOK_GRP_LOAD.")
 
     # 1. DBCS lead-byte ranges -> 0x81..0xFE (full GBK)
     for o1, o2, o3, o4 in DBCS_OFFSETS:
