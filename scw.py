@@ -80,8 +80,8 @@ BIN_OP = {
 BIN_OP_REV = {v: k for k, v in BIN_OP.items()}
 
 CMP_OP = {
-    0x34: ">", 0x35: ">=", 0x36: "<",
-    0x37: "<=", 0x38: "==", 0x39: "!=",
+    0x34: "<=", 0x35: "<", 0x36: ">=",
+    0x37: ">", 0x38: "!=", 0x39: "==",
 }
 CMP_OP_REV = {v: k for k, v in CMP_OP.items()}
 
