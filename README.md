@@ -1,0 +1,21 @@
+# yami
+
+《ヤミと帽子と本の旅人》工具集（旧版脚本已归档至 `archive` 分支）。
+
+## GswPak (C# / .NET 9)
+
+解包与封包 `GswSys PACK 2.0`，自动识别类型（`.scw` / `.png` / `.ogg` / `.wav` / `.bmp` / `.bin`）。
+
+```bash
+dotnet run --project GswPak -c Release -- u <in.pak> <out_dir> [--raw]
+dotnet run --project GswPak -c Release -- p <in_dir> <out.pak> [--no-compress]
+```
+
+## scw.py (Python 3)
+
+SCW 3.0.0.3 脚本反汇编 / 汇编（`.scw` ↔ `.asm`），无副作用自动重算表偏移与分支跳转。
+
+```bash
+python scw.py d <in.scw|dir> <out.asm|dir> [--enc cp932|gbk]
+python scw.py e <in.asm|dir> <out.scw|dir> [--enc cp932|gbk] [--no-compress]
+```
