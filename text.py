@@ -56,6 +56,10 @@ def parse_cmd(line: str) -> tuple[str, str, str]:
     stripped = line.lstrip()
     indent = line[:len(line) - len(stripped)]
     s = stripped.rstrip()
+    if s.startswith("<") and "> " in s:
+        k = s.find("> ") + 2
+        indent += s[:k]
+        s = s[k:]
     if not s or s.startswith(("#", ";")) or (s.endswith(":") and " " not in s):
         return indent, "", ""
     sp = s.find(" ")
