@@ -2,10 +2,11 @@
 
 《**コゲとリリスのナハトムジーク**》工具集（GsWin5：`DataPack5` + `Scw5.x`）。
 
-- `gswin2` 分支：《**ヤミと帽子と本の旅人**》（GsWin3：`GswSys PACK 2.0` + `SCW 3.0.0.3`）
+- `gswin2` 分支：《**ヤミと帽子と本の旅人**》（GsWin2：`GswSys PACK 2.0` + `SCW 3.0.0.3`）
 - `gswin5` 分支：《**コゲとリリスのナハトムジーク**》（GsWin5：`DataPack5` + `Scw5.x`）
-- `opcode2` 分支：GsWin3 主分发器与状态机反编译参考
-- `opcode5` 分支：GsWin5 主分发器与状态机反编译参考\n- `archive` 分支：旧版脚本归档
+- `opcode2` 分支：GsWin2 主分发器与状态机反编译参考
+- `opcode5` 分支：GsWin5 主分发器与状态机反编译参考
+- `archive` 分支：旧版脚本归档
 
 ## GswPak (C# / .NET 9)
 
@@ -20,7 +21,7 @@ GswPak.exe p <in_dir> <out.pak> [--no-compress]
 
 ## scw5.py (Python 3)
 
-`Scw5.x` 脚本反汇编 / 汇编（`.scw` ↔ `.asm`），无损保留未知操作码。
+`Scw5.x` 脚本反汇编 / 汇编（`.scw` ↔ 可读 `.asm`），全部 99 个操作码已命名。
 
 ```bash
 python scw5.py d <in.scw|dir> <out.asm|dir> [--enc cp932|gbk]
@@ -29,7 +30,7 @@ python scw5.py e <in.asm|dir> <out.scw|dir> [--enc cp932|gbk] [--no-compress]
 
 ## text.py (Python 3)
 
-从 `.asm` 提取 / 回写 ParaTranz JSON（文件名附带 `(#desc)`，回写时忽略括号内容；说话人分离至 `name.json`，`context` 标注说话人名 / `select`，旁白留空）。
+从 `.asm` 提取 / 回写 ParaTranz JSON（文件名附带 `(#desc)`，回写时忽略括号内容；说话人分离至 `name.json`，`context` 标注说话人名 / `select`，旁白留空）。支持 `MSG`、`MSG_V`（语音对白）和 `SEL_ITEM`（选项）。
 
 ```bash
 python text.py d <asm_dir> <json_dir>
