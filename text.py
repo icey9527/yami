@@ -69,7 +69,7 @@ def extract_file(path: Path, out_dir: Path, names: dict[str, dict]) -> None:
 
     for line in path.read_text(encoding="utf-8").splitlines():
         _, cmd, rest = parse_cmd(line)
-        if cmd == "MSG" and rest:
+        if cmd in ("MSG", "MSG_V") and rest:
             args = split_top_level(rest, ",")
             raw = unesc_str(args[1][1:-1])
             speaker, body = split_speaker(raw)
@@ -141,7 +141,7 @@ def rewrite_file(src: Path, dst: Path, items: dict[str, dict], names: dict[str, 
 
     for line in src.read_text(encoding="utf-8").splitlines():
         indent, cmd, rest = parse_cmd(line)
-        if cmd == "MSG" and rest:
+        if cmd in ("MSG", "MSG_V") and rest:
             args = split_top_level(rest, ",")
             raw = unesc_str(args[1][1:-1])
             speaker, body = split_speaker(raw)
@@ -149,7 +149,7 @@ def rewrite_file(src: Path, dst: Path, items: dict[str, dict], names: dict[str, 
                 speaker = names.get(speaker, speaker)
             body = text_value(items.get(f"MSG_{msg_i:04X}"), body)
             args[1] = esc_str(join_speaker(speaker, body))
-            out.append(f"{indent}MSG " + ", ".join(args))
+            out.append(f"{indent}{cmd} " + ", ".join(args))
             msg_i += 1
         elif cmd == "SEL_ITEM" and rest:
             args = split_top_level(rest, ",")
