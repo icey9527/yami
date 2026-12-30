@@ -57,7 +57,7 @@ def extract_file(path: Path, out_dir: Path, names: dict[str, dict]) -> None:
                 "original": body,
                 "translation": "",
                 "stage": 0,
-                "context": speaker if speaker is not None else "narration",
+                "context": speaker if speaker is not None else "",
             })
             if speaker and speaker not in names:
                 names[speaker] = {
