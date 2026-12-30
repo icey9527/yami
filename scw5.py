@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""GsWin5 Scw5.x disassembler / assembler (.scw <-> .asm) with lossless round-trip."""
+"""GsWin5 Scw5.x disassembler / assembler (.scw <-> readable .asm)."""
 
 from __future__ import annotations
 
+import re
 import struct
 import sys
 from pathlib import Path
@@ -13,7 +14,12 @@ SCW5_HEADER_SIZE = 0x1C8
 COMP_FLAG = 0xFFFFFFFF
 
 OP_MSG = 0x01A8
+OP_IF = 0x01BF
+OP_ELIF = 0x01C0
+OP_ELSE = 0x01C1
+OP_ENDIF = 0x01C2
 OP_SEL = 0x01CE
+
 OP_NAME = {
     0x0009: "END",
     0x00C8: "SET",
@@ -22,13 +28,20 @@ OP_NAME = {
     0x01A8: "MSG",
     0x01BD: "GOTO",
     0x01BF: "IF",
+    0x01C0: "ELIF",
+    0x01C1: "ELSE",
     0x01C2: "ENDIF",
+    0x01C4: "GOTO_LBL",
     0x01C6: "RET_SCR",
-    0x01C9: "TITLE",
+    0x01C9: "SCENE",
+    0x01CC: "SEL_START",
+    0x01CD: "SEL_END",
     0x01CE: "SEL_ITEM",
     0x01DF: "SE_PLAY",
 }
 NAME_OP = {v: k for k, v in OP_NAME.items()}
+
+CTRL_OPS = (OP_IF, OP_ELIF, OP_ELSE)
 
 
 def xor_bytes(data: bytes) -> bytes:
@@ -169,6 +182,7 @@ def split_top_level(s: str, sep: str) -> list[str]:
     out: list[str] = []
     cur: list[str] = []
     inq = False
+    depth = 0
     i = 0
     while i < len(s):
         c = s[i]
@@ -180,16 +194,23 @@ def split_top_level(s: str, sep: str) -> list[str]:
                 continue
             if c == '"':
                 inq = False
-        elif c == '"':
-            inq = True
-            cur.append(c)
-        elif s.startswith(sep, i):
-            out.append("".join(cur).strip())
-            cur.clear()
-            i += len(sep)
-            continue
         else:
-            cur.append(c)
+            if c == '"':
+                inq = True
+                cur.append(c)
+            elif c == "[":
+                depth += 1
+                cur.append(c)
+            elif c == "]":
+                depth -= 1
+                cur.append(c)
+            elif depth == 0 and s.startswith(sep, i):
+                out.append("".join(cur).strip())
+                cur.clear()
+                i += len(sep)
+                continue
+            else:
+                cur.append(c)
         i += 1
     tail = "".join(cur).strip()
     if tail or out:
@@ -197,9 +218,110 @@ def split_top_level(s: str, sep: str) -> list[str]:
     return out
 
 
+# --- Token formatting / parsing ---
+
+def fmt_tok(kind: int, val: int, strs: list[str]) -> str:
+    if kind == 0x0001:
+        return str(val)
+    if kind == 0x0010:
+        return esc_str(strs[val]) if 0 <= val < len(strs) else f"str#{val}"
+    if kind == 0x0100:
+        return f"@{strs[val]}" if 0 <= val < len(strs) else f"@#{val}"
+    return f"({kind:#x}:{val})"
+
+
+_TOK_STR_RE = re.compile(r'^"(?:\\.|[^"\\])*"$')
+_TOK_PAIR_RE = re.compile(r'^\((0x[0-9a-fA-F]+|\d+):(-?\d+)\)$')
+
+
+def parse_tok(s: str, add_str) -> tuple[int, int]:
+    s = s.strip()
+    if _TOK_STR_RE.match(s):
+        return 0x0010, add_str(unesc_str(s[1:-1]))
+    if s.startswith("@#"):
+        return 0x0100, int(s[2:])
+    if s.startswith("@"):
+        return 0x0100, add_str(s[1:])
+    m = _TOK_PAIR_RE.match(s)
+    if m:
+        return int(m.group(1), 0), int(m.group(2))
+    return 0x0001, int(s)
+
+
+def fmt_arg(toks: list[tuple[int, int]], strs: list[str]) -> str:
+    if len(toks) == 1:
+        return fmt_tok(toks[0][0], toks[0][1], strs)
+    return "[" + " ".join(fmt_tok(k, v, strs) for k, v in toks) + "]"
+
+
+def split_bracket_toks(s: str) -> list[str]:
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if s[i] == '"':
+            j = i + 1
+            while j < n:
+                if s[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if s[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(s[i:j])
+            i = j
+        else:
+            j = i
+            while j < n and not s[j].isspace():
+                j += 1
+            out.append(s[i:j])
+            i = j
+    return out
+
+
+def encode_arg(s: str, add_str) -> bytes:
+    s = s.strip()
+    if s == "~":
+        return struct.pack("<HH", 0xFFF0, 0)
+    if s.startswith("[") and s.endswith("]"):
+        parts = split_bracket_toks(s[1:-1])
+        toks = [parse_tok(p, add_str) for p in parts]
+    else:
+        toks = [parse_tok(s, add_str)]
+    buf = bytearray(struct.pack("<HH", 0xFF00, len(toks)))
+    for k, v in toks:
+        buf.extend(struct.pack("<Ii", k, v))
+    return bytes(buf)
+
+
+def decode_args(body: bytes, start: int) -> list[tuple[str, list[tuple[int, int]]]]:
+    pos = start
+    n = len(body)
+    out: list[tuple[str, list[tuple[int, int]]]] = []
+    while pos < n:
+        tag, cnt = struct.unpack_from("<HH", body, pos)
+        pos += 4
+        if tag == 0xFFF0 and cnt == 0:
+            out.append(("END", []))
+        elif tag == 0xFF00:
+            toks = [struct.unpack_from("<Ii", body, pos + j * 8) for j in range(cnt)]
+            pos += cnt * 8
+            out.append(("ARG", toks))
+        else:
+            raise ValueError(f"Unexpected tag {tag:#x}:{cnt} at +{pos-4}")
+    return out
+
+
+# --- Disassemble ---
+
 def disasm_scw(src: Path, dst: Path, enc: str = "cp932") -> None:
     data = src.read_bytes()
-    if not data[:6] == SCW5_MAGIC:
+    if data[:6] != SCW5_MAGIC:
         raise ValueError(f"Not a Scw5.x file: {src}")
 
     cflag, raw_sz, comp_sz, u1, t1c, t2c, t3c, opc_sz, s1_sz, s2_sz = struct.unpack_from("<10I", data, 0x14)
@@ -217,109 +339,149 @@ def disasm_scw(src: Path, dst: Path, enc: str = "cp932") -> None:
     strs = [s1[o:o + l].rstrip(b"\x00").decode(enc, errors="replace")
             for o, l in (struct.unpack_from("<2I", t2, i * 8) for i in range(t2c))]
 
-    # Keep untouched strings & table3 verbatim in header directives for lossless rebuild
     inst_offs = [struct.unpack_from("<I", t1, i * 8)[0] for i in range(t1c)]
     off_to_idx = {o: i for i, o in enumerate(inst_offs)}
+    lbl_names: list[str] = []
     labels: dict[int, list[str]] = {}
     for i in range(t3c):
         so, io = struct.unpack_from("<2I", t3, i * 8)
         lbl = s2[so:].split(b"\x00", 1)[0].decode(enc, errors="replace")
+        lbl_names.append(lbl)
         if io in off_to_idx:
             labels.setdefault(off_to_idx[io], []).append(lbl)
 
-    lines: list[str] = [f"#desc {desc}", f"#u1 {u1}"]
-    if s1_sz:
-        lines.append(f"#strs {len(strs)}")
-        for s in strs:
-            lines.append(f"#s {esc_str(s)}")
-    lines.append("")
+    lines: list[str] = [f"#desc {desc}", ""]
+    indent = 0
 
     for i in range(t1c):
         off, sz = struct.unpack_from("<2I", t1, i * 8)
         ins = opc[off:off + sz]
         op = struct.unpack_from("<H", ins, 0)[0]
+        hdr_extra = struct.unpack_from("<4I", ins, 8)
+        body = ins[24:]
+
+        if op in (OP_ELIF, OP_ELSE, OP_ENDIF):
+            indent = max(0, indent - 1)
+
         if i in labels:
             for lbl in labels[i]:
                 lines.append(f"{lbl}:")
 
-        if op == OP_MSG and sz == 52:
-            mid = struct.unpack_from("<I", ins, 32)[0]
-            sid = struct.unpack_from("<I", ins, 44)[0]
-            lines.append(f"MSG {mid}, {sid}, {esc_str(strs[sid])}")
-        elif op == OP_SEL and sz == 52:
-            sid = struct.unpack_from("<I", ins, 32)[0]
-            lid = struct.unpack_from("<I", ins, 44)[0]
-            lines.append(f"SEL_ITEM {sid}, {esc_str(strs[sid])}, {lid}")
+        pad = "  " * indent
+        name = OP_NAME.get(op, f"OP_{op:04X}")
+        start = 16 if op in CTRL_OPS else 0
+        args = decode_args(body, start)
+        fargs = ["~" if kind == "END" else fmt_arg(toks, strs) for kind, toks in args]
+
+        # Preserve rare non-zero extra header words cleanly if present
+        prefix = ""
+        if any(hdr_extra):
+            prefix = f"<{','.join(str(x) for x in hdr_extra)}> "
+
+        if fargs:
+            lines.append(f"{pad}{prefix}{name} " + ", ".join(fargs))
         else:
-            name = OP_NAME.get(op, f"OP_{op:04X}")
-            lines.append(f"{name} @{ins[4:].hex()}")
+            lines.append(f"{pad}{prefix}{name}")
+
+        if op in CTRL_OPS:
+            indent += 1
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# --- Assemble ---
+
+_HDR_RE = re.compile(r'^<(\d+,\d+,\d+,\d+)>\s+(.*)$')
+
+
 def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) -> None:
     desc = src.stem
-    u1 = 1
-    strs: list[str] = []
-    insts: list[tuple[int, bytes]] = []
-    label_pos: list[tuple[str, int]] = []
+    raw_lines = src.read_text(encoding="utf-8").splitlines()
 
-    for raw_line in src.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith(";"):
+    # Pass 1: collect labels in order
+    lbl_list: list[tuple[str, int]] = []
+    lbl_to_idx: dict[str, int] = {}
+    inst_count = 0
+    for raw_line in raw_lines:
+        s = raw_line.strip()
+        if not s or s.startswith((";", "#")):
             continue
-        if line.startswith("#desc"):
+        if s.endswith(":") and " " not in s and not s.startswith('"'):
+            name = s[:-1]
+            lbl_to_idx[name] = len(lbl_list)
+            lbl_list.append((name, inst_count))
+            continue
+        inst_count += 1
+
+    # Pass 2: assemble instructions + strings + IF targets
+    strs: list[str] = []
+
+    def add_str(val: str) -> int:
+        idx = len(strs)
+        strs.append(val)
+        return idx
+
+    # list of (op, hdr_extra_4u32, ctrl_hdr_bytearray_or_None, args_bytes)
+    insts: list[tuple[int, tuple[int, ...], bytearray | None, bytes]] = []
+    if_stack: list[list[int]] = []
+
+    for lineno, raw_line in enumerate(raw_lines, 1):
+        s = raw_line.strip()
+        if not s or s.startswith(";"):
+            continue
+        if s.startswith("#desc"):
             desc = raw_line[6:] if raw_line.startswith("#desc ") else ""
             continue
-        if line.startswith("#u1 "):
-            u1 = int(line[4:].strip())
+        if s.startswith("#"):
             continue
-        if line.startswith("#strs "):
-            continue
-        if line.startswith("#s "):
-            strs.append(unesc_str(line[3:].strip()[1:-1]))
-            continue
-        if line.endswith(":") and " " not in line and not line.startswith('"'):
-            label_pos.append((line[:-1], len(insts)))
+        if s.endswith(":") and " " not in s and not s.startswith('"'):
             continue
 
-        sp = line.find(" ")
-        mnem = (line if sp < 0 else line[:sp]).upper()
-        rest = "" if sp < 0 else line[sp + 1:].strip()
+        hdr_extra = (0, 0, 0, 0)
+        mh = _HDR_RE.match(s)
+        if mh:
+            hdr_extra = tuple(int(x) for x in mh.group(1).split(","))
+            s = mh.group(2)
 
-        if mnem == "MSG":
-            args = split_top_level(rest, ",")
-            mid = int(args[0])
-            sid = int(args[1])
-            text = unesc_str(args[2][1:-1])
-            strs[sid] = text
-            body = bytearray(48)
-            struct.pack_into("<HH", body, 0, 0, len(insts))
-            struct.pack_into("<IIIII", body, 20, 0x0001FF00, 1, mid, 0x0001FF00, 0x10)
-            struct.pack_into("<II", body, 40, sid, 0xFFF0)
-            insts.append((OP_MSG, bytes(body)))
-        elif mnem == "SEL_ITEM":
-            args = split_top_level(rest, ",")
-            sid = int(args[0])
-            text = unesc_str(args[1][1:-1])
-            lid = int(args[2])
-            strs[sid] = text
-            body = bytearray(48)
-            struct.pack_into("<HH", body, 0, 0, len(insts))
-            struct.pack_into("<IIIII", body, 20, 0x0001FF00, 0x10, sid, 0x0001FF00, 0x100)
-            struct.pack_into("<II", body, 40, lid, 0xFFF0)
-            insts.append((OP_SEL, bytes(body)))
-        else:
-            op = int(mnem[3:], 16) if mnem.startswith("OP_") else NAME_OP[mnem]
-            raw_hex = rest[1:] if rest.startswith("@") else rest
-            insts.append((op, bytes.fromhex(raw_hex)))
+        sp = s.find(" ")
+        mnem = (s if sp < 0 else s[:sp]).upper()
+        rest = "" if sp < 0 else s[sp + 1:].strip()
+
+        op = int(mnem[3:], 16) if mnem.startswith("OP_") else NAME_OP[mnem]
+        idx = len(insts)
+        ctrl: bytearray | None = None
+
+        if op == OP_IF:
+            nest = len(if_stack)
+            if_stack.append([idx])
+            ctrl = bytearray(struct.pack("<4I", idx, nest, 0, 0))
+        elif op in (OP_ELIF, OP_ELSE):
+            prev = if_stack[-1][-1]
+            struct.pack_into("<I", insts[prev][2], 8, idx)  # type: ignore[arg-type]
+            nest = len(if_stack) - 1
+            if_stack[-1].append(idx)
+            ctrl = bytearray(struct.pack("<4I", idx, nest, 0, 0))
+        elif op == OP_ENDIF:
+            frame = if_stack.pop()
+            prev = frame[-1]
+            struct.pack_into("<I", insts[prev][2], 8, idx)  # type: ignore[arg-type]
+
+        arg_buf = bytearray()
+        if rest:
+            for a in split_top_level(rest, ","):
+                arg_buf.extend(encode_arg(a, add_str))
+
+        insts.append((op, hdr_extra, ctrl, bytes(arg_buf)))
+
+    if if_stack:
+        raise ValueError(f"{src}: Unclosed IF block(s): {len(if_stack)}")
 
     # Rebuild s1 + t2
     s1_buf = bytearray()
     t2_buf = bytearray()
-    for s in strs:
-        b = s.encode(enc, errors="replace") + b"\x00"
+    for val in strs:
+        b = val.encode(enc, errors="replace") + b"\x00"
         t2_buf.extend(struct.pack("<2I", len(s1_buf), len(b)))
         s1_buf.extend(b)
 
@@ -327,20 +489,21 @@ def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) 
     opc_buf = bytearray()
     t1_buf = bytearray()
     inst_offs: list[int] = []
-    for op, rest_b in insts:
+    for i, (op, hdr_extra, ctrl, arg_b) in enumerate(insts):
         off = len(opc_buf)
-        sz = 4 + len(rest_b)
         inst_offs.append(off)
+        body = (bytes(ctrl) if ctrl is not None else b"") + arg_b
+        sz = 24 + len(body)
         t1_buf.extend(struct.pack("<2I", off, sz))
-        opc_buf.extend(struct.pack("<HH", op, sz))
-        opc_buf.extend(rest_b)
+        opc_buf.extend(struct.pack("<HHHH4I", op, sz, 0, i, *hdr_extra))
+        opc_buf.extend(body)
 
     # Rebuild s2 + t3
     s2_buf = bytearray()
     t3_buf = bytearray()
-    for lbl, ti in label_pos:
+    for name, ti in lbl_list:
         so = len(s2_buf)
-        s2_buf.extend(lbl.encode(enc, errors="replace") + b"\x00")
+        s2_buf.extend(name.encode(enc, errors="replace") + b"\x00")
         io = inst_offs[ti] if ti < len(inst_offs) else len(opc_buf)
         t3_buf.extend(struct.pack("<2I", so, io))
 
@@ -351,7 +514,7 @@ def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) 
     hdr[:len(SCW5_MAGIC)] = SCW5_MAGIC
     struct.pack_into("<II", hdr, 0x10, SCW5_VER, COMP_FLAG)
     struct.pack_into("<II", hdr, 0x18, len(raw), len(comp))
-    struct.pack_into("<7I", hdr, 0x20, u1, len(insts), len(strs), len(label_pos), len(opc_buf), len(s1_buf), len(s2_buf))
+    struct.pack_into("<7I", hdr, 0x20, 1, len(insts), len(strs), len(lbl_list), len(opc_buf), len(s1_buf), len(s2_buf))
     db = desc.encode(enc, errors="replace")[:0x100]
     hdr[0xC8:0xC8 + len(db)] = db
 

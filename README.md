@@ -2,10 +2,10 @@
 
 《**コゲとリリスのナハトムジーク**》工具集（GsWin5：`DataPack5` + `Scw5.x`）。
 
-- `main` 分支：《**ヤミと帽子と本の旅人**》（GsWin3：`GswSys PACK 2.0` + `SCW 3.0.0.3`）
+- `gswin2` 分支：《**ヤミと帽子と本の旅人**》（GsWin3：`GswSys PACK 2.0` + `SCW 3.0.0.3`）
 - `gswin5` 分支：《**コゲとリリスのナハトムジーク**》（GsWin5：`DataPack5` + `Scw5.x`）
-- `opcode` 分支：GsWin3 主分发器与状态机反编译参考
-- `archive` 分支：旧版脚本归档
+- `opcode2` 分支：GsWin3 主分发器与状态机反编译参考
+- `opcode5` 分支：GsWin5 主分发器与状态机反编译参考\n- `archive` 分支：旧版脚本归档
 
 ## GswPak (C# / .NET 9)
 

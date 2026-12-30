@@ -52,16 +52,26 @@ def text_value(item: dict | None, fallback: str) -> str:
     return item.get("original", fallback)
 
 
+def parse_cmd(line: str) -> tuple[str, str, str]:
+    stripped = line.lstrip()
+    indent = line[:len(line) - len(stripped)]
+    s = stripped.rstrip()
+    if not s or s.startswith(("#", ";")) or (s.endswith(":") and " " not in s):
+        return indent, "", ""
+    sp = s.find(" ")
+    return indent, (s if sp < 0 else s[:sp]), ("" if sp < 0 else s[sp + 1:].strip())
+
+
 def extract_file(path: Path, out_dir: Path, names: dict[str, dict]) -> None:
     rows: list[dict] = []
     msg_i = 0
     sel_i = 0
 
     for line in path.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("MSG "):
-            args = split_top_level(s[4:].strip(), ",")
-            raw = unesc_str(args[2][1:-1])
+        _, cmd, rest = parse_cmd(line)
+        if cmd == "MSG" and rest:
+            args = split_top_level(rest, ",")
+            raw = unesc_str(args[1][1:-1])
             speaker, body = split_speaker(raw)
             rows.append({
                 "key": f"MSG_{msg_i:04X}",
@@ -79,11 +89,11 @@ def extract_file(path: Path, out_dir: Path, names: dict[str, dict]) -> None:
                     "context": "name",
                 }
             msg_i += 1
-        elif s.startswith("SEL_ITEM "):
-            args = split_top_level(s[9:].strip(), ",")
+        elif cmd == "SEL_ITEM" and rest:
+            args = split_top_level(rest, ",")
             rows.append({
                 "key": f"SEL_{sel_i:04X}",
-                "original": unesc_str(args[1][1:-1]),
+                "original": unesc_str(args[0][1:-1]),
                 "translation": "",
                 "stage": 0,
                 "context": "select",
@@ -130,22 +140,22 @@ def rewrite_file(src: Path, dst: Path, items: dict[str, dict], names: dict[str, 
     sel_i = 0
 
     for line in src.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("MSG "):
-            args = split_top_level(s[4:].strip(), ",")
-            raw = unesc_str(args[2][1:-1])
+        indent, cmd, rest = parse_cmd(line)
+        if cmd == "MSG" and rest:
+            args = split_top_level(rest, ",")
+            raw = unesc_str(args[1][1:-1])
             speaker, body = split_speaker(raw)
             if speaker is not None:
                 speaker = names.get(speaker, speaker)
             body = text_value(items.get(f"MSG_{msg_i:04X}"), body)
-            args[2] = esc_str(join_speaker(speaker, body))
-            out.append("MSG " + ", ".join(args))
+            args[1] = esc_str(join_speaker(speaker, body))
+            out.append(f"{indent}MSG " + ", ".join(args))
             msg_i += 1
-        elif s.startswith("SEL_ITEM "):
-            args = split_top_level(s[9:].strip(), ",")
-            orig = unesc_str(args[1][1:-1])
-            args[1] = esc_str(text_value(items.get(f"SEL_{sel_i:04X}"), orig))
-            out.append("SEL_ITEM " + ", ".join(args))
+        elif cmd == "SEL_ITEM" and rest:
+            args = split_top_level(rest, ",")
+            orig = unesc_str(args[0][1:-1])
+            args[0] = esc_str(text_value(items.get(f"SEL_{sel_i:04X}"), orig))
+            out.append(f"{indent}SEL_ITEM " + ", ".join(args))
             sel_i += 1
         else:
             out.append(line.rstrip())
