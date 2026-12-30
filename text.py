@@ -4,11 +4,32 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
 from scw import esc_str, split_top_level, unesc_str
+
+_BAD_CHARS = re.compile(r'[\\/:*?"<>|]+')
+
+
+def read_desc(path: Path) -> str:
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s.startswith("#desc"):
+            return _BAD_CHARS.sub("_", s[5:].strip())
+        if s:
+            break
+    return ""
+
+
+def json_filename(stem: str, desc: str) -> str:
+    return f"{stem}({desc}).json" if desc else f"{stem}.json"
+
+
+def json_stem(name: str) -> str:
+    return name.split("(", 1)[0].strip().upper()
 
 
 def split_speaker(text: str) -> tuple[str | None, str]:
@@ -80,7 +101,7 @@ def extract_file(path: Path, out_dir: Path, names: dict[str, dict]) -> None:
             sel_i += 1
 
     if rows:
-        out_path = out_dir / f"{path.stem}.json"
+        out_path = out_dir / json_filename(path.stem, read_desc(path))
         out_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -108,7 +129,7 @@ def load_json_dir(json_dir: Path) -> tuple[dict[str, dict[str, dict]], dict[str,
             for item in items:
                 names[item["original"]] = text_value(item, item["original"])
         else:
-            texts[p.stem.upper()] = {item["key"]: item for item in items}
+            texts[json_stem(p.stem)] = {item["key"]: item for item in items}
 
     return texts, names
 

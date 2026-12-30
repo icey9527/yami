@@ -24,7 +24,7 @@ python scw.py e <in.asm|dir> <out.scw|dir> [--enc cp932|gbk] [--no-compress]
 
 ## text.py (Python 3)
 
-从 `.asm` 提取 / 回写 ParaTranz JSON（说话人自动分离至 `name.json`，`context` 标注说话人名 / `select`，旁白留空）。
+从 `.asm` 提取 / 回写 ParaTranz JSON（文件名自动附带 `(#desc)`，回写时忽略括号内容；说话人分离至 `name.json`，`context` 标注说话人名 / `select`，旁白留空）。
 
 ```bash
 python text.py d <asm_dir> <json_dir>
