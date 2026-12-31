@@ -46,6 +46,9 @@ DBCS_OFFSETS = [
 CHARSET_OFFSET = 0x02C1CD   # 0x80 SHIFTJIS -> 0x86 GB2312
 FONT_OFFSET = 0x05FD2C      # 'ＭＳ ゴシック' (13 bytes)
 FONT_FIELD_LEN = 13
+TITLE_OFFSET = 0x060988     # 'ヤミと帽子と本の旅人' (20 bytes)
+TITLE_FIELD_LEN = 20
+ORIG_TITLE = "ヤミと帽子と本の旅人".encode("cp932")
 
 
 def asm(code: str, va: int) -> bytes:
@@ -171,7 +174,13 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
     }
 
 
-def apply_patch(src: Path, dst: Path, font: str = "黑体", pak_name: str = "chs.pak") -> None:
+def apply_patch(
+    src: Path,
+    dst: Path,
+    font: str = "黑体",
+    pak_name: str = "chs.pak",
+    title: str = "暗与帽子与书之旅人",
+) -> None:
     raw = src.read_bytes()
     pe = pefile.PE(data=raw)
     if pe.OPTIONAL_HEADER.ImageBase != IMAGE_BASE:
@@ -206,6 +215,16 @@ def apply_patch(src: Path, dst: Path, font: str = "黑体", pak_name: str = "chs
         raise ValueError(f"Font name too long ({len(fb)} >= {FONT_FIELD_LEN} bytes): {font!r}")
     buf[FONT_OFFSET:FONT_OFFSET + FONT_FIELD_LEN] = fb.ljust(FONT_FIELD_LEN, b"\x00")
 
+    # 3b. Window title (safe length check against original 20-byte JP string)
+    if title:
+        cur_title = bytes(buf[TITLE_OFFSET:TITLE_OFFSET + TITLE_FIELD_LEN])
+        if cur_title != ORIG_TITLE:
+            raise RuntimeError(f"Unexpected window title bytes at {TITLE_OFFSET:#x}: {cur_title!r}")
+        tb = title.encode("gbk")
+        if len(tb) > TITLE_FIELD_LEN:
+            raise ValueError(f"Title too long ({len(tb)} > {TITLE_FIELD_LEN} bytes): {title!r}")
+        buf[TITLE_OFFSET:TITLE_OFFSET + TITLE_FIELD_LEN] = tb.ljust(TITLE_FIELD_LEN, b"\x00")
+
     # 4. Static chs.pak priority override
     info = build_cave(pe, buf, pak_name)
 
@@ -221,19 +240,20 @@ def apply_patch(src: Path, dst: Path, font: str = "黑体", pak_name: str = "chs
 
     dst.write_bytes(bytes(buf))
     size = info["end_va"] - CAVE_VA
-    print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, pak={pak_name!r}, font={font!r})")
+    print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, pak={pak_name!r}, font={font!r}, title={title!r})")
 
 
 def main() -> int:
     args = sys.argv[1:]
     if len(args) < 2:
-        print("Usage: patch_exe.py <YAMI.EXE> <out.exe> [--font 黑体] [--pak chs.pak]")
+        print("Usage: patch_exe.py <YAMI.EXE> <out.exe> [--font 黑体] [--pak chs.pak] [--title 暗与帽子与书之旅人]")
         return 1
 
     src, dst = Path(args[0]), Path(args[1])
     font = args[args.index("--font") + 1] if "--font" in args[2:] else "黑体"
     pak = args[args.index("--pak") + 1] if "--pak" in args[2:] else "chs.pak"
-    apply_patch(src, dst, font=font, pak_name=pak)
+    title = args[args.index("--title") + 1] if "--title" in args[2:] else "暗与帽子与书之旅人"
+    apply_patch(src, dst, font=font, pak_name=pak, title=title)
     return 0
 
 
