@@ -591,8 +591,6 @@ def encode_conds(expr: str, add_str) -> bytes:
 # '∮' (GBK A1 D3) is intercepted by patch_exe.py's TextOutA hook and drawn as '♪' (U+266A).
 GBK_FALLBACK = {
     "\u266a": "\u222e",  # ♪ -> ∮ (rendered back as ♪ by patch_exe.py)
-    "\u226a": "\u300a",  # ≪ -> 《
-    "\u226b": "\u300b",  # ≫ -> 》
 }
 
 
