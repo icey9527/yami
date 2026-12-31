@@ -24,14 +24,22 @@ ORIG_HOOK_GRP = bytes.fromhex("8bb42484dc0000508bcee8ffcaffff85c00f84f1020000")
 # Virgin zero-initialized BSS between .data end (0x50FB04) and .rsrc (0x510000)
 CHS_STATE_VA = 0x50FC00  # int: 0=uninit, 1=loaded, -1=absent
 CHS_PAK_VA = 0x50FC10    # CGsPackFile (0x230 bytes -> ends 0x50FE40)
+TEXTOUTW_VA = 0x50FE50   # cached GDI32!TextOutW function pointer
 
 # Original engine functions
 FN_PAK_OPEN = 0x427C30   # int __thiscall Open(const char *pakName, const char *dir)
 FN_PAK_FIND = 0x427E20   # BOOL __thiscall FindEntry(const char *name)
 
+# Win32 IAT slots
+IAT_TEXTOUTA = 0x45A05C
+IAT_GETMODULEHANDLEA = 0x45A13C
+IAT_GETPROCADDRESS = 0x45A140
+
 # Hook sites
 HOOK_OPEN_ENTRY = 0x427FC9  # inside sub_427FC0 (SCR / BGM / SE / VOICE), 10 bytes
 HOOK_GRP_LOAD = 0x42B312    # inside sub_42B2D0 (GRP images), 23 bytes
+HOOK_TEXTOUT_SITES = (0x429131, 0x429162, 0x429392)  # call dword ptr [0x45A05C], 6 bytes
+ORIG_HOOK_TEXTOUT = bytes.fromhex("ff155ca04500")
 
 # 9 DBCS lead-byte checks (file offsets matching Yami_chs.exe)
 DBCS_OFFSETS = [
@@ -164,6 +172,61 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
     patch_bytes(buf, hook_grp_va, pe, hook_grp_bin)
     cur += (len(hook_grp_bin) + 3) & ~3
 
+    # 5. Strings & glyph redirect stub: GBK '∮' (A1 D3) -> TextOutW U+266A ('♪')
+    gdi_str_va = cur
+    gdi_bytes = b"gdi32.dll\x00"
+    patch_bytes(buf, gdi_str_va, pe, gdi_bytes)
+    cur += (len(gdi_bytes) + 3) & ~3
+
+    tow_str_va = cur
+    tow_bytes = b"TextOutW\x00"
+    patch_bytes(buf, tow_str_va, pe, tow_bytes)
+    cur += (len(tow_bytes) + 3) & ~3
+
+    note_w_va = cur
+    patch_bytes(buf, note_w_va, pe, b"\x6a\x26\x00\x00")  # L"\u266a\0"
+    cur += 4
+
+    textout_hook_va = cur
+    # BOOL WINAPI textout_hook(HDC hdc, int x, int y, LPCSTR str, int len)
+    textout_asm = f"""
+        mov  eax, dword ptr [esp + 0x14]
+        cmp  eax, 2
+        jne  call_orig
+        mov  ecx, dword ptr [esp + 0x10]
+        cmp  word ptr [ecx], 0xD3A1
+        jne  call_orig
+
+        mov  eax, dword ptr [{TEXTOUTW_VA:#x}]
+        test eax, eax
+        jnz  have_tow
+        push {gdi_str_va:#x}
+        call dword ptr [{IAT_GETMODULEHANDLEA:#x}]
+        test eax, eax
+        jz   call_orig
+        push {tow_str_va:#x}
+        push eax
+        call dword ptr [{IAT_GETPROCADDRESS:#x}]
+        test eax, eax
+        jz   call_orig
+        mov  dword ptr [{TEXTOUTW_VA:#x}], eax
+
+    have_tow:
+        push 1
+        push {note_w_va:#x}
+        push dword ptr [esp + 0x14]
+        push dword ptr [esp + 0x14]
+        push dword ptr [esp + 0x14]
+        call eax
+        ret  0x14
+
+    call_orig:
+        jmp  dword ptr [{IAT_TEXTOUTA:#x}]
+    """
+    textout_bin = asm(textout_asm, textout_hook_va)
+    patch_bytes(buf, textout_hook_va, pe, textout_bin)
+    cur += (len(textout_bin) + 3) & ~3
+
     if cur > CAVE_END_VA:
         raise RuntimeError(f"Code cave overflow: {cur:#x} > {CAVE_END_VA:#x}")
 
@@ -172,6 +235,7 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
         "resolve_va": resolve_va,
         "hook_open_va": hook_open_va,
         "hook_grp_va": hook_grp_va,
+        "textout_hook_va": textout_hook_va,
         "end_va": cur,
     }
 
@@ -316,6 +380,15 @@ def apply_patch(
     jmp2 = asm(f"jmp {info['hook_grp_va']:#x}", HOOK_GRP_LOAD)
     assert len(jmp2) == 5
     patch_bytes(buf, HOOK_GRP_LOAD, pe, jmp2 + b"\x90" * 18)
+
+    # Patch 3 TextOutA call sites (6 bytes each) -> GBK '∮' draws as '♪'
+    for site in HOOK_TEXTOUT_SITES:
+        s_off = pe.get_offset_from_rva(site - IMAGE_BASE)
+        if bytes(buf[s_off:s_off + len(ORIG_HOOK_TEXTOUT)]) != ORIG_HOOK_TEXTOUT:
+            raise RuntimeError(f"Unexpected bytes at TextOutA site {site:#x}.")
+        call_hook = asm(f"call {info['textout_hook_va']:#x}", site)
+        assert len(call_hook) == 5
+        patch_bytes(buf, site, pe, call_hook + b"\x90")
 
     dst.write_bytes(bytes(buf))
     if title:

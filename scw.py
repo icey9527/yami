@@ -587,6 +587,15 @@ def encode_conds(expr: str, add_str) -> bytes:
     return bytes(buf)
 
 
+# Characters missing from GBK mapped cleanly at pack time (keeps JSON/ASM clean!)
+# '∮' (GBK A1 D3) is intercepted by patch_exe.py's TextOutA hook and drawn as '♪' (U+266A).
+GBK_FALLBACK = {
+    "\u266a": "\u222e",  # ♪ -> ∮ (rendered back as ♪ by patch_exe.py)
+    "\u226a": "\u300a",  # ≪ -> 《
+    "\u226b": "\u300b",  # ≫ -> 》
+}
+
+
 def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) -> None:
     text = src.read_text(encoding="utf-8")
     desc = src.stem
@@ -596,6 +605,10 @@ def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) 
 
     def add_str(s: str) -> int:
         nonlocal str_count
+        if enc.lower() == "gbk":
+            for k, v in GBK_FALLBACK.items():
+                if k in s:
+                    s = s.replace(k, v)
         b = s.encode(enc, errors="replace") + b"\x00"
         t2_buf.extend(struct.pack("<4I", len(s1_buf), 0, len(b), 0))
         s1_buf.extend(b)
