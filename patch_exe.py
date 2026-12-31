@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import struct
 import sys
 from pathlib import Path
 
@@ -174,6 +176,83 @@ def build_cave(pe: pefile.PE, buf: bytearray, pak_name: str = "chs.pak") -> dict
     }
 
 
+def patch_rt_string_title(dst: Path, title: str) -> None:
+    """Update RT_STRING bundle 1 (lang=1041) IDs 2/4/6/9 via Win32 UpdateResourceW."""
+    if sys.platform != "win32":
+        print("Warning: skipping RT_STRING window title patch on non-Windows platform.")
+        return
+
+    pe = pefile.PE(str(dst))
+    bundle_data = None
+    bundle_lang = 1041
+    for entry in getattr(pe, "DIRECTORY_ENTRY_RESOURCE", None).entries:
+        if entry.id == 6:  # RT_STRING
+            for e2 in entry.directory.entries:
+                if e2.id == 1:
+                    for e3 in e2.directory.entries:
+                        bundle_lang = e3.id
+                        bundle_data = pe.get_data(
+                            e3.data.struct.OffsetToData, e3.data.struct.Size
+                        )
+    pe.close()
+    if bundle_data is None:
+        raise RuntimeError("RT_STRING bundle 1 not found in PE resources.")
+
+    # Parse 16 length-prefixed UTF-16LE strings
+    strings: list[str] = []
+    pos = 0
+    for _ in range(16):
+        ln = struct.unpack_from("<H", bundle_data, pos)[0]
+        pos += 2
+        strings.append(bundle_data[pos:pos + ln * 2].decode("utf-16le"))
+        pos += ln * 2
+
+    jp = "ヤミと帽子と本の旅人"
+    if strings[2] != jp:
+        raise RuntimeError(f"Unexpected RT_STRING ID 2: {strings[2]!r}")
+    for idx in (2, 4, 6, 9):
+        strings[idx] = strings[idx].replace(jp, title)
+
+    rebuilt = bytearray()
+    for s in strings:
+        enc = s.encode("utf-16le")
+        rebuilt += struct.pack("<H", len(enc) // 2) + enc
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.BeginUpdateResourceW.argtypes = [ctypes.c_wchar_p, ctypes.c_bool]
+    k32.BeginUpdateResourceW.restype = ctypes.c_void_p
+    k32.UpdateResourceW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ushort,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    ]
+    k32.UpdateResourceW.restype = ctypes.c_bool
+    k32.EndUpdateResourceW.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+    k32.EndUpdateResourceW.restype = ctypes.c_bool
+
+    h = k32.BeginUpdateResourceW(str(dst), False)
+    if not h:
+        raise OSError(f"BeginUpdateResourceW failed: {ctypes.get_last_error()}")
+    raw_buf = bytes(rebuilt)
+    ok = k32.UpdateResourceW(
+        h,
+        ctypes.c_void_p(6),  # RT_STRING
+        ctypes.c_void_p(1),  # bundle 1 (IDs 0..15)
+        bundle_lang,
+        raw_buf,
+        len(raw_buf),
+    )
+    if not ok:
+        err = ctypes.get_last_error()
+        k32.EndUpdateResourceW(h, True)
+        raise OSError(f"UpdateResourceW failed: {err}")
+    if not k32.EndUpdateResourceW(h, False):
+        raise OSError(f"EndUpdateResourceW failed: {ctypes.get_last_error()}")
+
+
 def apply_patch(
     src: Path,
     dst: Path,
@@ -239,6 +318,8 @@ def apply_patch(
     patch_bytes(buf, HOOK_GRP_LOAD, pe, jmp2 + b"\x90" * 18)
 
     dst.write_bytes(bytes(buf))
+    if title:
+        patch_rt_string_title(dst, title)
     size = info["end_va"] - CAVE_VA
     print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, pak={pak_name!r}, font={font!r}, title={title!r})")
 
