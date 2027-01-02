@@ -498,8 +498,12 @@ def asm_to_scw(src: Path, dst: Path, enc: str = "cp932", compress: bool = True) 
 
     # Pass 2: assemble instructions + strings + IF targets
     strs: list[str] = []
+    gbk_fallback = {"\u266a": "\u222e"} if enc.lower() == "gbk" else {}  # ♪ -> ∮ (A1 D3)
 
     def add_str(val: str) -> int:
+        for k, v in gbk_fallback.items():
+            if k in val:
+                val = val.replace(k, v)
         idx = len(strs)
         strs.append(val)
         return idx
