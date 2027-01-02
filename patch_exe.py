@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Static x86 ASM patcher for LILITH.EXE (GsWin5: GBK + font + save + title + ♪ hook + chs.pak)."""
+"""Static x86 ASM patcher for LILITH.EXE (GsWin5: GBK + font + relative save + title + ♪ hook).
+
+Note: LILITH.EXE natively supports Scr01.pak..Scr10.pak / Graphic01.pak..Graphic10.pak
+priority override over SCR.pak / Graphic.pak, so no extra pak hook is required.
+"""
 
 from __future__ import annotations
 
@@ -18,23 +22,7 @@ CAVE_VA = 0x47F480
 CAVE_END_VA = 0x480000
 
 # Zero-initialized BSS inside .data tail (0x4A6000..0x4EBC00)
-TEXTOUTW_VA = 0x4EB000   # cached GDI32!TextOutW function pointer
-CHS_STATE_VA = 0x4EB010  # int: 0=uninit, 1=loaded, -1=absent
-CHS_PAK_VA = 0x4EB020    # CGsPackFile (0x17C bytes -> ends 0x4EB19C)
-
-# Original engine CGsPackFile functions (MSVC WPO register calling conventions)
-FN_PAK_CTOR = 0x431FE0   # CGsPackFile* (esi=this)
-FN_PAK_OPEN = 0x4320E0   # int __stdcall (ecx=pakName, stack=this, stack=dir)
-FN_PAK_FIND = 0x432460   # BOOL __userpurge (ebx=this, stack=name)
-
-# Hook sites for unified chs.pak override
-HOOK_OPEN_ENTRY = 0x4325C0  # sub_4325C0: SCR / BGM / SE / VOICE (9 bytes)
-ORIG_HOOK_OPEN_ENTRY = bytes.fromhex("538bd857e897feffff")
-HOOK_LOAD_GRP = 0x435F50    # sub_435F50: GRP images (6 bytes)
-ORIG_HOOK_LOAD_GRP = bytes.fromhex("558bec83e4f8")
-
-# Base game directory string pointer (global filled at startup)
-BASE_DIR_VA = 0x4A51D4
+TEXTOUTW_VA = 0x4EB000
 
 # Win32 IAT slots
 IAT_TEXTOUTA = 0x480064
@@ -139,117 +127,6 @@ def build_textout_hook(pe: pefile.PE, buf: bytearray) -> dict[str, int]:
     return {"hook_va": hook_va, "end_va": cur}
 
 
-def build_chs_pak_hooks(pe: pefile.PE, buf: bytearray, start_va: int, pak_name: str = "chs.pak") -> dict[str, int]:
-    """Assemble lazy chs.pak initializer + OpenEntry/LoadGrp priority override trampolines."""
-    cur = start_va
-
-    pak_str_va = cur
-    pak_bytes = pak_name.encode("ascii") + b"\x00"
-    patch_bytes(buf, pak_str_va, pe, pak_bytes)
-    cur += (len(pak_bytes) + 3) & ~3
-
-    # int __cdecl ensure_chs_pak() -> returns 1 if loaded, 0 otherwise; preserves caller regs
-    ensure_va = cur
-    ensure_asm = f"""
-        push ecx
-        push edx
-        push esi
-        mov  eax, dword ptr [{CHS_STATE_VA:#x}]
-        test eax, eax
-        jnz  done
-
-        mov  dword ptr [{CHS_STATE_VA:#x}], -1
-        mov  esi, {CHS_PAK_VA:#x}
-        mov  eax, {FN_PAK_CTOR:#x}
-        call eax
-        push 0
-        push {CHS_PAK_VA:#x}
-        mov  ecx, {pak_str_va:#x}
-        mov  eax, {FN_PAK_OPEN:#x}
-        call eax
-        test eax, eax
-        jz   done
-        mov  dword ptr [{CHS_STATE_VA:#x}], 1
-
-    done:
-        mov  eax, dword ptr [{CHS_STATE_VA:#x}]
-        cmp  eax, 1
-        sete al
-        movzx eax, al
-        pop  esi
-        pop  edx
-        pop  ecx
-        ret
-    """
-    ensure_bin = asm(ensure_asm, ensure_va)
-    patch_bytes(buf, ensure_va, pe, ensure_bin)
-    cur += (len(ensure_bin) + 3) & ~3
-
-    # Hook for sub_4325C0 (eax=orig_pak, edi=name, esi=stream_out) -> SCR/BGM/SE/VOICE
-    hook_open_va = cur
-    hook_open_asm = f"""
-        push ebx
-        push eax
-        call {ensure_va:#x}
-        test eax, eax
-        jz   use_orig
-        push edi
-        mov  ebx, {CHS_PAK_VA:#x}
-        mov  eax, {FN_PAK_FIND:#x}
-        call eax
-        test eax, eax
-        jz   use_orig
-        add  esp, 4
-        mov  ebx, {CHS_PAK_VA:#x}
-        mov  eax, 1
-        jmp  0x4325C9
-
-    use_orig:
-        pop  ebx
-        push edi
-        mov  eax, {FN_PAK_FIND:#x}
-        call eax
-        jmp  0x4325C9
-    """
-    hook_open_bin = asm(hook_open_asm, hook_open_va)
-    patch_bytes(buf, hook_open_va, pe, hook_open_bin)
-    cur += (len(hook_open_bin) + 3) & ~3
-
-    # Hook for sub_435F50 (ecx=orig_pak, [esp+4]=bmp, [esp+8]=name, [esp+12]=bpp) -> GRP
-    hook_grp_va = cur
-    hook_grp_asm = f"""
-        push eax
-        push ebx
-        call {ensure_va:#x}
-        test eax, eax
-        jz   grp_orig
-        mov  eax, dword ptr [esp + 0x10]
-        push eax
-        mov  ebx, {CHS_PAK_VA:#x}
-        mov  eax, {FN_PAK_FIND:#x}
-        call eax
-        test eax, eax
-        jz   grp_orig
-        mov  ecx, {CHS_PAK_VA:#x}
-
-    grp_orig:
-        pop  ebx
-        pop  eax
-        push ebp
-        mov  ebp, esp
-        and  esp, 0xFFFFFFF8
-        jmp  0x435F56
-    """
-    hook_grp_bin = asm(hook_grp_asm, hook_grp_va)
-    patch_bytes(buf, hook_grp_va, pe, hook_grp_bin)
-    cur += (len(hook_grp_bin) + 3) & ~3
-
-    if cur > CAVE_END_VA:
-        raise RuntimeError(f"Code cave overflow: {cur:#x} > {CAVE_END_VA:#x}")
-
-    return {"hook_open_va": hook_open_va, "hook_grp_va": hook_grp_va, "end_va": cur}
-
-
 def patch_rt_string_title(dst: Path, title: str) -> None:
     """Update RT_STRING bundle 7 (IDs 103/104) via Win32 UpdateResourceW."""
     if sys.platform != "win32":
@@ -332,7 +209,6 @@ def apply_patch(
     dst: Path,
     font: str = "黑体",
     title: str = "黑炭与莉莉丝的小夜曲",
-    pak_name: str = "chs.pak",
 ) -> None:
     raw = src.read_bytes()
     pe = pefile.PE(data=raw)
@@ -387,40 +263,23 @@ def apply_patch(
         assert len(call_hook) == 5
         patch_bytes(buf, site, pe, call_hook + b"\x90")
 
-    # 7. Unified chs.pak priority override (SCR / GRP / BGM / SE / VOICE)
-    pinfo = build_chs_pak_hooks(pe, buf, info["end_va"], pak_name=pak_name)
-    o_off = pe.get_offset_from_rva(HOOK_OPEN_ENTRY - IMAGE_BASE)
-    if bytes(buf[o_off:o_off + len(ORIG_HOOK_OPEN_ENTRY)]) != ORIG_HOOK_OPEN_ENTRY:
-        raise RuntimeError("Unexpected bytes at HOOK_OPEN_ENTRY.")
-    jmp_open = asm(f"jmp {pinfo['hook_open_va']:#x}", HOOK_OPEN_ENTRY)
-    assert len(jmp_open) == 5
-    patch_bytes(buf, HOOK_OPEN_ENTRY, pe, jmp_open + b"\x90" * 4)
-
-    g_off = pe.get_offset_from_rva(HOOK_LOAD_GRP - IMAGE_BASE)
-    if bytes(buf[g_off:g_off + len(ORIG_HOOK_LOAD_GRP)]) != ORIG_HOOK_LOAD_GRP:
-        raise RuntimeError("Unexpected bytes at HOOK_LOAD_GRP.")
-    jmp_grp = asm(f"jmp {pinfo['hook_grp_va']:#x}", HOOK_LOAD_GRP)
-    assert len(jmp_grp) == 5
-    patch_bytes(buf, HOOK_LOAD_GRP, pe, jmp_grp + b"\x90")
-
     dst.write_bytes(bytes(buf))
     if title:
         patch_rt_string_title(dst, title)
-    size = pinfo["end_va"] - CAVE_VA
-    print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, pak={pak_name!r}, font={font!r}, title={title!r})")
+    size = info["end_va"] - CAVE_VA
+    print(f"Patched -> {dst} (cave={size}B @ {CAVE_VA:#x}, font={font!r}, title={title!r})")
 
 
 def main() -> int:
     args = sys.argv[1:]
     if len(args) < 2:
-        print("Usage: patch_exe.py <LILITH.EXE> <out.exe> [--font 黑体] [--pak chs.pak] [--title 黑炭与莉莉丝的小夜曲]")
+        print("Usage: patch_exe.py <LILITH.EXE> <out.exe> [--font 黑体] [--title 黑炭与莉莉丝的小夜曲]")
         return 1
 
     src, dst = Path(args[0]), Path(args[1])
     font = args[args.index("--font") + 1] if "--font" in args[2:] else "黑体"
-    pak = args[args.index("--pak") + 1] if "--pak" in args[2:] else "chs.pak"
     title = args[args.index("--title") + 1] if "--title" in args[2:] else "黑炭与莉莉丝的小夜曲"
-    apply_patch(src, dst, font=font, title=title, pak_name=pak)
+    apply_patch(src, dst, font=font, title=title)
     return 0
 
 
